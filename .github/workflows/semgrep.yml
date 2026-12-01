@@ -1,0 +1,88 @@
+
+name: Semgrep Security Analysis
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sast:
+    name: SAST Security Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Semgrep
+        run: |
+          pip install semgrep
+          semgrep --version
+
+      - name: Static code analysis
+        run: |
+          semgrep scan \
+            --config p/security-audit \
+            --strict \
+            --metrics=off \
+            --json-output=semgrep-report.json \
+            --sarif-output=semgrep-report.sarif \
+            .
+
+      - name: Security Gate
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+
+          with open("semgrep-report.json", encoding="utf-8") as file:
+              report = json.load(file)
+
+          findings = report["results"]
+          blocking = []
+
+          for finding in findings:
+              extra = finding["extra"]
+              metadata = extra.get("metadata", {})
+              severity = extra.get("severity", "").upper()
+              cwe = metadata.get("cwe", [])
+
+              if severity in ("ERROR", "HIGH", "CRITICAL") or cwe:
+                  blocking.append(finding)
+
+                  print(
+                      finding["path"],
+                      finding["start"]["line"],
+                      finding["check_id"],
+                      severity,
+                      cwe
+                  )
+
+          print(f"Total findings: {len(findings)}")
+          print(f"Blocking findings: {len(blocking)}")
+
+          if blocking:
+              print("SECURITY GATE: FAILED")
+              sys.exit(1)
+
+          print("SECURITY GATE: PASSED")
+          sys.exit(0)
+          PY
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-security-reports
+          path: |
+            semgrep-report.json
+            semgrep-report.sarif
